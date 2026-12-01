@@ -3,7 +3,7 @@
 // Reads ~/.claude/projects only on open and on refresh (no timers).
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { agents, panes, exec, home, run, theme, props, closeOverlay, window } from "herdr";
+import { agents, panes, terminals, exec, home, run, theme, props, closeOverlay, window } from "herdr";
 
 const SCRIPT = () => `${home()}/.config/herdr-app/mods/sessions/index.js`;
 const ICON = (name) => `mods/sessions/${name}.svg`;
@@ -12,12 +12,18 @@ const setPref = (k, v) => { try { localStorage.setItem(`sessions.${k}`, v); } ca
 const DEFAULT_LINKS = [["Projects", "https://claude.ai/projects"], ["Chats", "https://claude.ai/recents"]];
 // One row per agent CLI: the badge shown on its rows, how to resume a session and how to start a new one.
 // Codex needs --no-daemon (herdr gives each terminal its own process; the shared daemon would reuse the first).
+// app: the name the CLI reports to herdr. live: its reader knows which sessions are running.
 const AGENTS = {
-  claude: { name: "Claude", label: "", resume: (id) => ["claude", "--resume", id], fresh: ["claude"] },
-  codex: { name: "Codex", label: "codex", resume: (id) => ["codex", "--no-daemon", "resume", id], fresh: ["codex", "--no-daemon"] },
-  agy: { name: "Agy", label: "agy", resume: (id) => ["agy", "--conversation", id], fresh: ["agy"] },
+  claude: { name: "Claude", label: "", app: "claude-code", live: true, resume: (id) => ["claude", "--resume", id], fresh: ["claude"] },
+  codex: { name: "Codex", label: "codex", app: "codex", resume: (id) => ["codex", "--no-daemon", "resume", id], fresh: ["codex", "--no-daemon"] },
+  agy: { name: "Agy", label: "agy", app: "antigravity", resume: (id) => ["agy", "--conversation", id], fresh: ["agy"] },
 };
 const agentOf = (s) => AGENTS[s.agent] ?? AGENTS.claude;
+const samePath = (a, b) => {
+  const norm = (p) => String(p ?? "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  return !!a && norm(a) === norm(b);
+};
+const STARTING_MS = 30000; // a new tab reports no status yet for this long
 
 const URL_RE = /^https:\/\/claude\.ai\/[\w\-./?=%#]*$/; // the only links that are ever stored or launched
 // Browsers: [id, short label, windows exe, macOS app, linux exe, private flag, new-window flag]
@@ -85,7 +91,8 @@ export default class Sessions extends View {
     this.collapsed = {};
     this.links = loadLinks();
     [this.browser, this.mode] = loadChoice();
-    this.notice = ""; // id of a live row whose terminal was not found
+    this.notice = ""; // id of the row that shows a notice: not found, or click again to open
+    this.noticeText = "";
     this.hint = ""; // inline hint of the claude.ai section
     this.linkHov = "";
     this.hov = ""; // cwd of the hovered group heading
@@ -123,19 +130,55 @@ export default class Sessions extends View {
   // The herdr terminal running a live session: the agent title carries the session name (strong
   // signal); else the only Claude pane whose folder matches (weak signal, must be unambiguous).
   findLive(s) {
-    const norm = (p) => String(p ?? "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
     const isClaude = (x) => /claude/i.test(`${x.app ?? ""} ${x.program?.key ?? ""}`);
     const name = (s.name ?? "").toLowerCase();
     if (name) {
       const a = agents().find((x) => isClaude(x) && String(x.title ?? "").toLowerCase().includes(name));
       if (a) return a.pane;
     }
-    const m = panes().filter((p) => p.terminal && isClaude(p) && norm(p.cwd) === norm(s.cwd));
+    const m = panes().filter((p) => p.terminal && isClaude(p) && samePath(p.cwd, s.cwd));
     return m.length === 1 ? m[0].pane : null;
   }
 
+  // Where a session is open, when its terminal says so: { pane } is certain, { maybe: true } is an agent
+  // of the same kind in the same folder that names no session (started by hand), null is nothing found.
+  // Two sources: the session label that some mods write (agent-resume: resume.session), else the id in
+  // the command the tab was opened with. Read on the click only.
+  findOpen(s) {
+    const a = agentOf(s);
+    if (a.live && !s.live) return null; // its reader knows that it does not run
+    const isAgent = (t) => t.report?.app === a.app || t.labels?.["resume.agent"] === (s.agent ?? "claude");
+    const here = panes().filter((p) => p.terminal);
+    let maybe = false;
+    for (const t of terminals()) {
+      if (t.state !== "live" || !(t.status || Date.now() - (t.created_ms ?? 0) < STARTING_MS)) continue;
+      const pane = here.find((p) => p.terminal === t.address);
+      if (!pane) continue;
+      const label = t.labels?.["resume.session"];
+      const words = (t.argv ?? []).flatMap((w) => String(w).split(/[\s'"=]+/));
+      if (label ? label === s.id : words.includes(s.id)) return { pane: pane.pane, focused: pane.focused };
+      if (!label && t.status && (pane.app === a.app || isAgent(t)) && samePath(pane.cwd, s.cwd)
+        && !this.sessions.some((o) => words.includes(o.id))) maybe = true;
+    }
+    return maybe && !a.live ? { maybe } : null;
+  }
+
   resume(s, cx) {
+    const again = this.notice === s.id; // second click on a row that asked for it
     this.notice = "";
+    const open = this.findOpen(s);
+    if (open?.pane && (s.live || !open.focused)) {
+      run("pane.focus", { pane: open.pane });
+      if (this.popup) closeOverlay(props()?.overlay);
+      return;
+    }
+    if (open && !again) { // not sure, or the person is already looking at that terminal
+      this.notice = s.id;
+      this.noticeText = open.pane ? "open here · click again for a copy" : "maybe open · click again";
+      cx?.notify();
+      return;
+    }
+    this.noticeText = "";
     if (s.live) {
       // Never `claude --resume` a running session: jump to its terminal (pane.focus, like the agents list).
       const pane = this.findLive(s);
@@ -209,7 +252,7 @@ export default class Sessions extends View {
       .when(s.live, (el) => el.child(div().absolute().left(1).top(11).size(5).rounded(3).bg(t.accent)))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(s.title))
       .when(!!agentOf(s).label, (el) => el.child(div().flex_none().text_size(10).text_color(t.muted).child(agentOf(s).label)))
-      .child(div().flex_none().text_size(10.5).text_color(t.dim).child(this.notice === s.id ? "running outside herdr" : ago(s.mtime)));
+      .child(div().flex_none().text_size(10.5).text_color(t.dim).child(this.notice === s.id ? this.noticeText || "running outside herdr" : ago(s.mtime)));
   }
 
   newSession(g) {

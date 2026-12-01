@@ -5,6 +5,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed
+- Clicking a Codex or Antigravity session that is already open in herdr opened it a second time. The row now jumps to its terminal, and asks for a second click when it cannot tell.
+
 ## [0.2.2] - 2026-11-22
 
 ### Fixed

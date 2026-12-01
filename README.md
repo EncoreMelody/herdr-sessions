@@ -79,7 +79,7 @@ It prints JSON. It never writes, never sends anything over the network and ignor
 - Jumping to a running session matches its terminal by the session name shown in the tab title. Two Claude sessions with the same name, or one running outside herdr, cannot be matched and show "running outside herdr".
 - Sessions without an AI-generated title show their first prompt.
 - Codex and Antigravity rows show a small `codex` / `agy` badge. When two or more agents have sessions, a row of chips (All, Claude, Codex, Agy, each with its count) under the search box filters by agent; with a single agent it stays hidden.
-- Only Claude Code sessions are detected as running. A Codex or Antigravity row always opens a new tab, so check that it is not already open.
+- Only Claude Code sessions get the running dot. A Codex or Antigravity row jumps to its terminal when that terminal names the session: its tab was opened from this panel (the id is in its command), or another mod wrote it in the `resume.session` label. When an agent of the same kind runs in the same folder without naming its session, the row asks for a second click before it opens a tab. A session running outside herdr cannot be seen.
 - Cursor CLI is not supported yet: it is not installed on the machine this was built on, so its history format is unverified. A contribution is welcome (see `CONTRIBUTING.md`).
 - Antigravity sessions without a folder, such as ones started from its IDE, are skipped.
 
